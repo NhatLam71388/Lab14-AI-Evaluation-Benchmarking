@@ -1,0 +1,37 @@
+{
+  "metadata": {
+    "version": "Agent_V2_Optimized",
+    "total": 55,
+    "timestamp": "2026-06-16 23:33:03"
+  },
+  "metrics": {
+    "avg_score": 4.237,
+    "pass_rate": 1.0,
+    "fail_rate": 0.0,
+    "faithfulness": 0.817,
+    "relevancy": 0.711,
+    "hit_rate": 0.818,
+    "mrr": 0.764,
+    "agreement_rate": 1.0,
+    "cohens_kappa": 1.0,
+    "conflict_rate": 0.0,
+    "total_eval_cost_usd": 0.00071,
+    "cost_per_case_usd": 1.3e-05,
+    "total_eval_tokens": 4736,
+    "elapsed_seconds": 0.045,
+    "p50_latency": 0.0,
+    "p95_latency": 0.001
+  },
+  "regression": {
+    "v1_score": 4.237,
+    "v2_score": 4.237,
+    "delta": 0.0,
+    "decision": "RELEASE",
+    "timestamp": "2026-06-16 23:33:03",
+    "thresholds": {
+      "avg_score": 3.5,
+      "hit_rate": 0.8,
+      "agreement_rate": 0.7
+    }
+  }
+}
