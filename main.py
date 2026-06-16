@@ -2,25 +2,25 @@ import asyncio
 import json
 import os
 import time
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()  # nạp API key từ .env
+except ImportError:
+    pass
+
 from engine.runner import BenchmarkRunner
 from agent.main_agent import MainAgent
+from engine.llm_judge import LLMJudge, compute_consensus_metrics
 
 # Giả lập các components Expert
 class ExpertEvaluator:
-    async def score(self, case, resp): 
+    async def score(self, case, resp):
         # Giả lập tính toán Hit Rate và MRR
         return {
-            "faithfulness": 0.9, 
+            "faithfulness": 0.9,
             "relevancy": 0.8,
             "retrieval": {"hit_rate": 1.0, "mrr": 0.5}
-        }
-
-class MultiModelJudge:
-    async def evaluate_multi_judge(self, q, a, gt): 
-        return {
-            "final_score": 4.5, 
-            "agreement_rate": 0.8,
-            "reasoning": "Cả 2 model đồng ý đây là câu trả lời tốt."
         }
 
 async def run_benchmark_with_results(agent_version: str):
@@ -37,16 +37,22 @@ async def run_benchmark_with_results(agent_version: str):
         print("❌ File data/golden_set.jsonl rỗng. Hãy tạo ít nhất 1 test case.")
         return None, None
 
-    runner = BenchmarkRunner(MainAgent(), ExpertEvaluator(), MultiModelJudge())
+    # Multi-Judge thật (Claude + GPT), tự fallback mock khi thiếu API key.
+    runner = BenchmarkRunner(MainAgent(), ExpertEvaluator(), LLMJudge())
     results = await runner.run_all(dataset)
 
     total = len(results)
+    consensus = compute_consensus_metrics([r["judge"] for r in results])
     summary = {
         "metadata": {"version": agent_version, "total": total, "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")},
         "metrics": {
             "avg_score": sum(r["judge"]["final_score"] for r in results) / total,
             "hit_rate": sum(r["ragas"]["retrieval"]["hit_rate"] for r in results) / total,
-            "agreement_rate": sum(r["judge"]["agreement_rate"] for r in results) / total
+            "agreement_rate": consensus["avg_agreement"],
+            "cohens_kappa": consensus["cohens_kappa"],
+            "conflict_rate": consensus["conflict_rate"],
+            "total_eval_cost_usd": consensus["total_cost_usd"],
+            "total_eval_tokens": consensus["total_tokens"],
         }
     }
     return results, summary
