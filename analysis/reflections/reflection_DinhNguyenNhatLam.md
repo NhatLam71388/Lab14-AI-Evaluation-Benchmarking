@@ -15,16 +15,17 @@ Tôi tự xây dựng và vận hành toàn bộ Evaluation Factory từ đầu 
 ### Tầng Evaluation Engine
 - **`engine/retrieval_eval.py`:** Triển khai `calculate_hit_rate` và `calculate_mrr` theo đúng định nghĩa IR; `RagEvaluator.score` tích hợp cả retrieval metrics và faithfulness/relevancy qua cosine embedding (fallback token-overlap).
 - **`engine/llm_judge.py`:** `MultiModelJudge` gọi **2 judge khác họ song song** (`asyncio.gather`) rồi kiểm tra xung đột; chỉ "leo thang" gọi tiebreaker Gemini khi `|A − B| > 1`. Triển khai `cohen_kappa` từ công thức `(Po − Pe)/(1 − Pe)` và `check_position_bias` bằng cách đảo cặp (A,B)/(B,A).
-- **`engine/providers.py`:** `CostTracker` theo dõi token + chi phí theo nhãn; `_Slot` rate-limiter bất đồng bộ (semaphore concurrency + interval giãn cách); retry backoff mũ cho lỗi tạm thời.
+- **`engine/providers.py`:** `CostTracker` theo dõi token + chi phí theo nhãn; `_Slot` rate-limiter bất đồng bộ (semaphore concurrency + interval giãn cách); retry backoff mũ cho lỗi tạm thời. **Định tuyến qua OpenRouter** (1 key → nhiều họ model): khi môi trường chỉ có `OPENROUTER_API_KEY`, toàn bộ role tự remap sang OpenRouter mà vẫn giữ panel 3 họ model khác nhau (Meta + OpenAI + Google).
 
 ### Tầng Runner & Regression
 - **`engine/runner.py`:** `BenchmarkRunner.run_all` xử lý song song theo batch, cô lập lỗi từng case bằng try/except để không làm sập benchmark.
 - **`main.py`:** Orchestrate V1 vs V2, tính đầy đủ chỉ số tổng hợp, `release_gate` tự động APPROVE/BLOCK theo ngưỡng quality/cost/latency, đề xuất giảm ~30% chi phí eval.
 
-**Kết quả benchmark (BENCH_LIMIT=20, chạy 2026-06-16):**
-- V1 avg\_score: 3.775 | V2 avg\_score: 3.475
-- Hit Rate = 1.00 | MRR = 1.00 | Cohen's Kappa V2 = 0.28
-- Release Gate: **BLOCK** (V2 giảm 0.3 điểm so V1 — do prompt grounded quá cứng kích hoạt over-refusal)
+**Kết quả benchmark (TOÀN BỘ 69 case, chạy 2026-06-16 20:18):**
+- V1 avg\_score: **4.913** | V2 avg\_score: **4.775** | pass-rate V1 1.00 / V2 0.957
+- Hit Rate = **1.00** | MRR = **0.984** (64 case có ground-truth) | Cohen's Kappa V1 0.211 / V2 0.349
+- Agreement V1 0.946 / V2 0.928 | latency V1 3.60s / V2 1.98s | cost ≈ $0.00029/eval (tổng $0.0198)
+- Release Gate: **BLOCK** (V2 giảm 0.14 điểm so V1 — cả 3 case fail của V2 đều là **over-refusal** do prompt grounded quá cứng)
 
 ---
 
@@ -51,7 +52,7 @@ Cohen's Kappa đo mức đồng thuận giữa 2 rater **sau khi loại trừ đ
 - `Pe` = tỉ lệ trùng kỳ vọng nếu cả hai chấm ngẫu nhiên theo phân phối của họ
 - Thang: `<0.2` slight, `0.2–0.4` fair, `0.4–0.6` moderate, `0.6–0.8` substantial, `>0.8` near-perfect
 
-**Tại sao dùng Kappa thay vì chỉ nhìn Agreement Rate?** Hai judge có thể đồng thuận 70% đơn giản vì cả hai hay chấm điểm 3 (kỳ vọng ngẫu nhiên cao). Kappa điều chỉnh điều này: κ = 0.28 trong lab ("fair") cho thấy mức đồng thuận *thực sự* giữa Llama-70B và gpt-oss-120B thấp hơn con số 78.8% agreement thoạt nhìn — cần calibrate rubric bằng anchor examples.
+**Tại sao dùng Kappa thay vì chỉ nhìn Agreement Rate?** Đây là điểm tôi thấy rõ nhất trong lab: V2 đạt Agreement Rate **0.928** (rất cao) nhưng Cohen's Kappa chỉ **0.349** ("fair"). Sự "vênh" này vì đa số case đều được chấm 5 → đồng thuận phần lớn đến từ *phân phối lệch* (cả hai đều hay chấm cao) chứ không phải hai judge thật sự "ăn ý". Kappa loại bỏ phần may rủi đó và phơi bày sự thật: panel cần calibrate rubric bằng anchor examples, nhất là cho nhóm câu "từ chối an toàn" (case GS-018: Judge A chấm 5, Judge B chấm 2 cho cùng một câu).
 
 ### 2.3. Position Bias
 
@@ -59,44 +60,43 @@ LLM khi được yêu cầu so sánh hai câu trả lời thường có xu hư�
 
 **Cách phát hiện trong lab:** Gửi judge cặp `(A, B)`, ghi nhận winner → gửi cặp `(B, A)` (đảo vị trí), ghi nhận winner. Nếu judge chọn "first" cả hai lần dù nội dung đã đổi chỗ → có position bias.
 
-Kết quả lab: `positional_bias = False`, `consistent = True`, cả hai lần đều là "tie" — judge không thiên vị vị trí, nhất quán giữa hai lượt.
+Kết quả lab: `positional_bias = False`, `consistent = True` — cả hai lượt judge đều chọn cùng một câu trả lời (winner "A") bất kể nó đứng trước hay sau → judge phán theo *nội dung*, không thiên vị vị trí.
 
 **Khắc phục (thiết kế của lab):** Dùng rubric chấm điểm tuyệt đối (1–5 per tiêu chí) thay vì so sánh tương đối "A hay B tốt hơn?" → loại bỏ nguyên nhân gốc của position bias.
 
 ### 2.4. Trade-off Chi phí ↔ Chất lượng
 
-| Phương án | Chi phí | Chất lượng | Latency |
+| Phương án | Chi phí/eval | Chất lượng (avg) | Latency |
 |-----------|---------|------------|---------|
-| V1: 8B, no-rerank, prompt lỏng | $0.000373/eval | avg 3.775 | 3.4s |
-| V2: 70B, rerank, prompt grounded | $0.000349/eval | avg 3.475 | 7.5s |
-| Cascading judge (đề xuất) | −30% vs V2 | ≈ V2 | ≈ V2 |
+| V1: 8B, no-rerank, prompt lỏng | $0.000248 | 4.913 | 3.60s |
+| V2: 70B, rerank, prompt grounded | $0.000287 | 4.775 | 1.98s |
+| Cascading judge (đề xuất) | −45.7% chi phí judge | ≈ V2 | ≈ V2 |
 
-**Quan sát thú vị:** V2 thực ra *rẻ hơn* V1 ($0.000349 < $0.000373/eval) vì dù dùng model 70B, prompt V2 ngắn gọn hơn (ít token completion) và không có token bịa thêm. Nhưng V2 *chậm hơn* 2.2x (7.5s vs 3.4s) do model lớn hơn.
+**Quan sát phản trực giác (số liệu thật):** V2 dùng model 70B *lớn hơn* nhưng lại **nhanh hơn** V1 (1.98s vs 3.60s, ratio 0.55). Lý do: prompt grounded của V2 buộc trả lời *ngắn gọn* (nhiều case chỉ 1 câu), số token completion ít hơn hẳn V1 (prompt lỏng trả lời dài dòng). → Trong khoảng tham số này, **latency phụ thuộc độ dài output nhiều hơn kích cỡ model**. V2 chỉ đắt hơn V1 1.16x (chênh không đáng kể).
 
-**Đề xuất giảm 30%:** 60% case có agreement ≥ 0.75 (2 judge đồng thuận cao) — có thể chỉ chạy Judge A (Llama-70B) và bỏ qua Judge B cho những case này. Chỉ "leo thang" khi judge A cho điểm borderline (2–4) hoặc tự tin thấp. Kết hợp cache embedding cho query trùng. Ước lượng tiết kiệm 30% chi phí judge mà không giảm độ chính xác đáng kể.
+**Đề xuất giảm chi phí:** 91% case có agreement ≥ 0.75 (2 judge đồng thuận cao) — có thể chỉ chạy Judge A (Llama-70B) và bỏ qua Judge B cho những case này, chỉ "leo thang" khi Judge A cho điểm borderline (2–4). Kết hợp cache embedding cho query trùng. Module `cost_optimization` trong `main.py` ước tính tiết kiệm **~45.7%** chi phí judge mà gần như không giảm độ chính xác.
 
 ---
 
 ## 3. Problem Solving (vấn đề thật đã gặp & cách giải)
 
-### 3.1. Cohere trial bị rate-limit giữa buổi
-**Triệu chứng:** Mọi embedding call bị `TooManyRequests` → toàn bộ vector search lỗi → benchmark sập giữa chừng.
-**Giải pháp:** Hai lớp phòng thủ:
-1. **Circuit breaker** (`_disabled_providers`): lỗi 1 lần → đánh dấu "cohere disabled" cả phiên → các call sau fallback ngay, không retry vào provider đã chết.
-2. **Fallback lexical (TF-IDF)**: retriever tự chuyển sang cosine TF-IDF trong bộ nhớ, pipeline chạy đến cuối. Đây là thiết kế "graceful degradation" — chất lượng giảm nhẹ nhưng benchmark hoàn tất.
+### 3.1. Gỡ phụ thuộc nhiều nhà cung cấp → định tuyến qua OpenRouter
+**Vấn đề:** Free tier của Groq/Gemini/Cohere mỗi nơi một hạn mức (TPM/RPM) khác nhau, dễ 429 giữa buổi và làm benchmark treo.
+**Giải pháp:** Thêm lớp định tuyến trong `providers.py`: khi môi trường chỉ có `OPENROUTER_API_KEY` thì tự remap toàn bộ role qua OpenRouter (gateway OpenAI-compatible). **Một key truy cập được nhiều họ model** → vẫn giữ panel 3 họ khác nhau (Meta Llama-70B + OpenAI gpt-oss-120B + Google Gemini-2.5-flash) mà không cần 3 nhà cung cấp riêng. Đây là thay đổi giúp pipeline chạy trọn vẹn 69 case trong 1 lần (480+ call) mà không 429.
 
-### 3.2. Tiebreaker OpenRouter gây treo
-**Triệu chứng:** Ban đầu dùng OpenRouter free làm tiebreaker; mỗi request mất ~164s + sau đó 429 → benchmark không thể kết thúc trong thời gian cho phép.
-**Giải pháp:** Chuyển tiebreaker sang Gemini API (Google AI Studio, free 10 RPM) với rate-limiter riêng (concurrency=1, interval=4s). Cascading chỉ gọi tiebreaker khi xung đột (8/20 case = 40%) → tổng lần gọi Gemini ít, 10 RPM đủ xử lý.
+### 3.2. gpt-oss-120B trả JSON rỗng (reasoning model nuốt token)
+**Triệu chứng:** Judge B (gpt-oss-120B) thỉnh thoảng trả `content = None` khi `max_tokens` thấp.
+**Truy nguyên:** gpt-oss là **reasoning model**, nó tiêu token vào "reasoning channel" trước khi xuất JSON; với `max_tokens=160` (cấu hình cũ), token cạn trước khi kịp in JSON điểm số → parser nhận chuỗi rỗng → judge mặc định về điểm 3 (sai lệch consensus).
+**Giải pháp:** Nâng `max_tokens` của judge lên 320 trong `llm_judge.py` để chừa đủ chỗ cho cả reasoning lẫn JSON output. Sau khi sửa, Judge B trả JSON ổn định (agreement V2 đạt 0.928).
 
-### 3.3. Release Gate BLOCK khi V2 lẽ ra tốt hơn
-**Triệu chứng:** V2 (model mạnh hơn, prompt grounded) bị BLOCK vì avg_score thấp hơn V1 0.3 điểm — kết quả phản trực giác.
-**Phân tích root cause:**
-- Prompt V2 có quy tắc "nếu không có thông tin trong ngữ cảnh, nói không biết".
-- Một số case false-premise: câu hỏi chứa tiền đề sai (vd: "hàng final-sale *có thể* đổi trả vì sao?") — ngữ cảnh REF-1 có thông tin *phủ định* tiền đề nhưng không có thông tin *khẳng định*.
-- Agent V2 diễn giải "không có thông tin khẳng định" = từ chối → over-refusal, điểm thấp.
-- Agent V1 prompt lỏng nên đoán bừa đúng hơn trong trường hợp này.
-**Bài học:** Threshold release gate cần được điều chỉnh theo bối cảnh; khi V2 thay đổi *hành vi* (không chỉ *chất lượng*), cần kiểm tra riêng từng category lỗi thay vì chỉ nhìn avg_score tổng.
+### 3.3. Circuit breaker + fallback lexical (giữ nguyên thiết kế phòng thủ)
+**Vấn đề tiềm ẩn:** retrieval phụ thuộc Cohere embedding + Qdrant; nếu hết quota/mất kết nối thì toàn bộ vector search lỗi.
+**Giải pháp:** Hai lớp phòng thủ vẫn được giữ: (1) **circuit breaker** tắt provider ngay sau lỗi đầu để khỏi retry lãng phí; (2) **fallback lexical TF-IDF** trong bộ nhớ. Trong lần chạy thật này (không cấu hình Cohere/Qdrant), retriever chạy hoàn toàn bằng lexical mà **vẫn đạt Hit Rate 1.0, MRR 0.984** — minh chứng fallback đủ tốt cho corpus rõ nghĩa.
+
+### 3.4. Release Gate BLOCK khi V2 lẽ ra "xịn hơn"
+**Triệu chứng:** V2 (model mạnh + prompt grounded) bị BLOCK vì avg_score thấp hơn V1 0.14 điểm — phản trực giác.
+**Phân tích root cause (từ benchmark_results.json):** cả **3/3 case fail của V2 đều là over-refusal** — GS-018 ("tại sao giao nhanh chỉ nội thành"), GS-069 (false-premise "khoá vĩnh viễn"), GS-015 ("tại sao nên huỷ đơn"). Prompt V2 quy tắc "không có trong ngữ cảnh thì nói không biết" kích hoạt sai trên câu "tại sao" (cần suy luận một bước) và câu tiền đề sai. V1 prompt lỏng nên trả lời được, điểm cao hơn.
+**Bài học:** khi V2 thay đổi *hành vi* (siết grounded), phải đọc kết quả theo **từng category** thay vì chỉ nhìn avg_score tổng — đúng tinh thần Failure Clustering + 5 Whys. Threshold gate phải đi kèm phân tích định tính.
 
 ---
 
@@ -108,4 +108,4 @@ Kết quả lab: `positional_bias = False`, `consistent = True`, cả hai lần 
 
 - **Cohen's Kappa phơi bày giới hạn của agreement rate:** 78.8% agreement nghe có vẻ tốt, nhưng κ = 0.28 ("fair") cho thấy hai judge thực ra đang đánh giá theo thước đo khác nhau — rubric cần anchor examples cụ thể (điểm 1/3/5 trông như thế nào?) để kéo κ lên mức "substantial" (>0.6).
 
-- **Async + batching là bắt buộc ở free tier:** Chạy tuần tự 20 case × 2 version × 2 judge = 80 API call tuần tự → ước tính >30 phút. Với `asyncio.gather` theo batch, thực tế ~319s (5.3 phút) cho cả V1+V2. Đây là sự khác biệt giữa "benchmark dùng được" và "benchmark không ai dùng".
+- **Async + batching là bắt buộc:** Chạy tuần tự 69 case × 2 version × (1 agent + 2 judge + tiebreaker) ≈ 480 API call → nếu nối tiếp sẽ mất rất lâu. Với `asyncio.gather` theo batch (batch_size=5, concurrency 6), thực tế **436s** cho cả V1+V2 (69 case mỗi bên). Đây là khác biệt giữa "benchmark dùng được" và "benchmark không ai dùng". (Lưu ý: per-version ~218s vẫn nhỉnh hơn mốc lý tưởng 2 phút/50-case của rubric — có thể tối ưu thêm bằng cách nâng concurrency hoặc cascading bỏ Judge B cho case dễ.)

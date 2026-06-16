@@ -70,6 +70,16 @@ QDRANT_API_KEY=...
 > sang tìm kiếm **lexical (TF-IDF)** và faithfulness/relevancy dùng proxy
 > token-overlap — pipeline vẫn chạy xong, không lỗi.
 
+#### 🔁 Phương án 1-key qua OpenRouter (đã dùng cho lần chạy nộp bài)
+Nếu chỉ có **một** `OPENROUTER_API_KEY`, hệ thống tự định tuyến **toàn bộ** role qua
+OpenRouter (gateway OpenAI-compatible) và vẫn giữ panel **3 họ model khác nhau**:
+```env
+OPENROUTER_API_KEY=sk-or-v1-...   # 1 key -> Meta Llama-70B + OpenAI gpt-oss-120B + Google Gemini-2.5-flash
+```
+Khi biến này tồn tại và KHÔNG có `GROQ_API_KEY`, `engine/providers.py` tự remap
+(`OPENROUTER_ACTIVE`). Không cấu hình Cohere/Qdrant → Retriever chạy lexical (vẫn đạt
+Hit Rate 1.0, MRR 0.984 trên corpus này).
+
 ```bash
 # 1. Cài đặt dependencies
 pip install -r requirements.txt

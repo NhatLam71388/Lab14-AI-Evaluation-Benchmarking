@@ -81,7 +81,9 @@ async def _ask_judge(role: str, question: str, answer: str, ground_truth: str) -
             [{"role": "system", "content": _RUBRIC}, {"role": "user", "content": user}],
             label=f"judge_{role}",
             temperature=0.0,
-            max_tokens=160,
+            # Đủ chỗ cho model reasoning (vd gpt-oss-120b nuốt token vào reasoning
+            # channel trước khi xuất JSON) -> tránh content rỗng do cụt token.
+            max_tokens=320,
             response_json=True,
         )
         parsed = _parse_judgement(result.text)

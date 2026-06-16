@@ -32,6 +32,10 @@ PRICES_PER_1M = {
     "command-r-08-2024": {"in": 0.15, "out": 0.60},
     "openai/gpt-oss-120b": {"in": 0.15, "out": 0.75},
     "gemini-2.5-flash": {"in": 0.30, "out": 2.50},
+    # --- Model qua OpenRouter (giá công khai OpenRouter, USD/1M token) ---
+    "meta-llama/llama-3.3-70b-instruct": {"in": 0.12, "out": 0.30},
+    "meta-llama/llama-3.1-8b-instruct": {"in": 0.02, "out": 0.03},
+    "google/gemini-2.5-flash": {"in": 0.30, "out": 2.50},
     # Embeddings / rerank tính theo token / lượt, để riêng bên dưới.
     "embed-multilingual-v3.0": {"in": 0.10, "out": 0.0},
 }
@@ -52,13 +56,33 @@ MODELS: Dict[str, Dict[str, str]] = {
     "tiebreaker": {"provider": "gemini", "model": "gemini-2.5-flash", "key_env": "GEMINI_API_KEY"},      # họ Google
 }
 
+# --------------------------------------------------------------------------- #
+# Định tuyến qua OpenRouter (1 key -> nhiều họ model)
+# --------------------------------------------------------------------------- #
+# Khi môi trường CHỈ có OPENROUTER_API_KEY (không có GROQ_API_KEY), định tuyến
+# toàn bộ role qua OpenRouter. OpenRouter là gateway OpenAI-compatible cho phép
+# truy cập NHIỀU HỌ MODEL khác nhau qua MỘT key -> panel giám khảo vẫn giữ
+# nguyên triết lý "3 họ model khác nhau" (Meta + OpenAI + Google) để tránh
+# "thông đồng" tương quan, đồng thời gỡ phụ thuộc nhiều nhà cung cấp.
+OPENROUTER_ACTIVE = bool(os.environ.get("OPENROUTER_API_KEY")) and not os.environ.get("GROQ_API_KEY")
+if OPENROUTER_ACTIVE:
+    _OR = "OPENROUTER_API_KEY"
+    MODELS = {
+        "fast": {"provider": "openrouter", "model": "meta-llama/llama-3.1-8b-instruct", "key_env": _OR},
+        "strong": {"provider": "openrouter", "model": "meta-llama/llama-3.3-70b-instruct", "key_env": _OR},
+        # Panel 3 họ model khác nhau (qua OpenRouter):
+        "judge_a": {"provider": "openrouter", "model": "meta-llama/llama-3.3-70b-instruct", "key_env": _OR},  # họ Meta/Llama
+        "judge_b": {"provider": "openrouter", "model": "openai/gpt-oss-120b", "key_env": _OR},                # họ OpenAI
+        "tiebreaker": {"provider": "openrouter", "model": "google/gemini-2.5-flash", "key_env": _OR},         # họ Google
+    }
+
 # Giới hạn theo provider để tránh 429 (đo thực tế: Mistral free ~1 req/s).
 # concurrency = số request đồng thời tối đa; interval = giãn cách tối thiểu giữa
 # 2 request liên tiếp (giây).
 _PROVIDER_LIMITS = {
     "groq": {"concurrency": 6, "interval": 0.0},
     "mistral": {"concurrency": 3, "interval": 0.4},
-    "openrouter": {"concurrency": 1, "interval": 2.0},
+    "openrouter": {"concurrency": 6, "interval": 0.0},
     "cohere": {"concurrency": 4, "interval": 0.0},
     "gemini": {"concurrency": 1, "interval": 4.0},  # free ~10-15 RPM
 }
